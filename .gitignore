@@ -27,3 +27,8 @@ Homestead.yaml
 Thumbs.db
 /logs
 
+/.delegate/fleet-policy.json
+/Docs/DEPLOYMENT.md
+/AGENTS.md
+/CLAUDE.md
+/GEMINI.md
