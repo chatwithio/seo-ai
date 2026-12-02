@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\PublishingConfigurationRequired;
 use App\Models\SeoContentDraft;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -94,6 +95,13 @@ class MonoQuickCreatorService
             ->timeout(120)
             ->post($baseUrl.'/generate-content', $payload);
 
+        if (in_array($response->status(), [401, 403], true)
+            && in_array($response->json('code'), ['invalid_token', 'invalid_api_key', 'insufficient_scope'], true)) {
+            throw new PublishingConfigurationRequired(
+                'Mono Quick Creator rejected the API token (HTTP '.$response->status().').'
+            );
+        }
+
         if (! $response->successful()) {
             $errorMsg = $response->json('message') ?? $response->body();
             throw new RuntimeException("Mono content generation failed (HTTP {$response->status()}): {$errorMsg}");
@@ -155,6 +163,13 @@ class MonoQuickCreatorService
             ->connectTimeout(15)
             ->timeout(60)
             ->post($baseUrl.'/sites', $sitePayload);
+
+        if (in_array($response->status(), [401, 403], true)
+            && in_array($response->json('code'), ['invalid_token', 'invalid_api_key', 'insufficient_scope'], true)) {
+            throw new PublishingConfigurationRequired(
+                'Mono Quick Creator rejected the API token (HTTP '.$response->status().').'
+            );
+        }
 
         if (! $response->successful()) {
             $errorMsg = $response->json('message') ?? $response->body();
@@ -225,11 +240,19 @@ class MonoQuickCreatorService
         $credentials = $connection->credentials ?? [];
         $settings    = $connection->settings ?? [];
         $baseUrl     = rtrim((string) ($settings['base_url'] ?? config('services.mono.base_url', 'https://qc-api.yggdrasil.dev-mono.net/api/v1')), '/');
-        $token       = (string) ($credentials['api_token'] ?? $credentials['token'] ?? config('services.mono.token'));
-        $templateId  = (int) ($settings['template_id'] ?? config('services.mono.template_id'));
+        $customerToken = $credentials['api_token'] ?? $credentials['token'] ?? null;
+        $customerTemplate = $settings['template_id'] ?? null;
+        $token       = (string) ($customerToken ?? config('services.mono.token'));
+        $templateId  = (int) ($customerTemplate ?? config('services.mono.template_id'));
 
         if (blank($token) || $templateId <= 0) {
-            throw new RuntimeException('Mono Quick Creator API token and template ID must be configured.');
+            if ((blank($token) && $customerToken === null) || ($templateId <= 0 && $customerTemplate === null)) {
+                throw new RuntimeException('Shared Mono Quick Creator credentials or template are not configured.');
+            }
+
+            throw new PublishingConfigurationRequired(
+                'Mono Quick Creator publishing needs an API token and template ID before a site can be created.',
+            );
         }
 
         $site         = $draft->site;
@@ -251,7 +274,7 @@ class MonoQuickCreatorService
         ];
 
         // 1. Generate content
-        $genResult = $this->generate($input);
+        $genResult = $this->usingPublishingToken(fn () => $this->generate($input), $customerToken !== null);
         $generatedData = $genResult['response']['data'] ?? [];
 
         // 2. Create site with the generated content
@@ -271,7 +294,7 @@ class MonoQuickCreatorService
             ],
         ];
 
-        $siteResult = $this->createSite($sitePayload, $token, $baseUrl);
+        $siteResult = $this->usingPublishingToken(fn () => $this->createSite($sitePayload, $token, $baseUrl), $customerToken !== null);
         $jobId = $siteResult['jobId'];
 
         return [
@@ -279,6 +302,19 @@ class MonoQuickCreatorService
             'published_url' => null,
             'external_id'   => (string) $jobId,
         ];
+    }
+
+    private function usingPublishingToken(callable $operation, bool $customerConfigured): array
+    {
+        try {
+            return $operation();
+        } catch (PublishingConfigurationRequired $exception) {
+            if (! $customerConfigured) {
+                throw new RuntimeException('The shared Mono Quick Creator credential was rejected.', previous: $exception);
+            }
+
+            throw $exception;
+        }
     }
 
     public function testConnection(\App\Models\SitePublishingConnection $connection): string

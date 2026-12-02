@@ -26,7 +26,8 @@ class ContentImprovementService
     {
         $site->loadMissing('googleOauthToken');
 
-        if (! $site->user_id || ! $site->googleOauthToken) {
+        $token = $site->ownedGoogleToken();
+        if (! $site->user_id || ! $token) {
             throw new RuntimeException('The site does not have an owned Google connection.');
         }
 
@@ -38,7 +39,7 @@ class ContentImprovementService
             $end->toDateString(),
             0,
             max(1, (int) config('seo_agent.improvements.page_limit', 20)),
-            $site->googleOauthToken,
+            $token,
         );
 
         usort($rows, fn (array $left, array $right): int => ($right['clicks'] <=> $left['clicks']) ?: ($right['impressions'] <=> $left['impressions']));

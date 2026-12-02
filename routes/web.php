@@ -24,5 +24,7 @@ Route::get('/users/temporary-login/{token}', TemporaryUserLoginController::class
 Route::post('/users/logout', [UserAuthController::class, 'logout'])->name('logout');
 Route::get('/users/logout', [UserAuthController::class, 'logout']);
 
-Route::get('/google/connect', [GoogleSearchConsoleAuthController::class, 'redirect']);
-Route::get('/google/callback', [GoogleSearchConsoleAuthController::class, 'callback']);
+Route::middleware('auth')->group(function () {
+    Route::get('/google/connect', [GoogleSearchConsoleAuthController::class, 'redirect']);
+    Route::get('/google/callback', [GoogleSearchConsoleAuthController::class, 'callback']);
+});

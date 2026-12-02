@@ -23,6 +23,11 @@ class SeoAuditLogResource extends Resource
 
     protected static ?int $navigationSort = 9;
 
+    public static function canCreate(): bool
+    {
+        return false;
+    }
+
     public static function form(Schema $schema): Schema
     {
         return $schema->components([]);

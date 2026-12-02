@@ -32,7 +32,9 @@ class AccountOnboardingService
     public function markSitesSynced(GoogleOauthToken $token): GoogleOauthToken
     {
         $token->update(['onboarding_sites_synced_at' => now()]);
-        $this->applySelectedSiteActivity($token);
+        if ($token->is_onboarding) {
+            $this->applySelectedSiteActivity($token);
+        }
 
         return $this->refresh($token);
     }

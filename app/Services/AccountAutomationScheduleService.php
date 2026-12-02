@@ -41,6 +41,13 @@ class AccountAutomationScheduleService
             === substr((string) $settings->automation_publish_time, 0, 5);
     }
 
+    public function hasReachedScheduledTime(PublishingSetting $settings, CarbonInterface $now): bool
+    {
+        return filled($settings->automation_publish_time)
+            && $now->copy()->timezone($this->defaultTimezone())->format('H:i')
+                >= substr((string) $settings->automation_publish_time, 0, 5);
+    }
+
     /**
      * @return Collection<int, string>
      */

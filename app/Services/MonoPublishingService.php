@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\PublishingConfigurationRequired;
 use App\Models\ContentPublicationAttempt;
 use App\Models\SeoContentDraft;
 use App\Models\SitePublishingConnection;
@@ -100,6 +101,10 @@ class MonoPublishingService
         if (! $postId) {
             $response = $client->post($siteUrl.'/api.php/blog/posts', $postPayload);
 
+            if ($response->status() === 401 || $response->status() === 403) {
+                Cache::forget($this->sessionKey($connection));
+            }
+
             if (! $response->successful()) {
                 $err = $response->json('error.message')
                     ?? $response->json('message')
@@ -185,10 +190,12 @@ class MonoPublishingService
         $password    = (string) ($credentials['password'] ?? '');
 
         if (blank($siteUrl) || blank($username) || blank($password)) {
-            throw new RuntimeException('Mono SiteAPI requires site_url in settings and username/password in credentials.');
+            throw new PublishingConfigurationRequired(
+                'Mono publishing needs a site URL and username/password before articles can be delivered.',
+            );
         }
 
-        $cacheKey = 'mono_session_'.md5($siteUrl.$username.$connection->id);
+        $cacheKey = $this->sessionKey($connection);
 
         $cookie = Cache::remember($cacheKey, now()->addHours(4), function () use ($siteUrl, $username, $password) {
             return $this->login($siteUrl, $username, $password);
@@ -200,6 +207,16 @@ class MonoPublishingService
             ->withHeaders(['Cookie' => $cookie]);
     }
 
+    private function sessionKey(SitePublishingConnection $connection): string
+    {
+        return 'mono_session_'.hash_hmac('sha256', json_encode([
+            $connection->id,
+            $connection->settings['site_url'] ?? '',
+            $connection->credentials['username'] ?? '',
+            $connection->credentials['password'] ?? '',
+        ], JSON_THROW_ON_ERROR), (string) config('app.key'));
+    }
+
     private function login(string $siteUrl, string $username, string $password): string
     {
         $response = Http::connectTimeout(15)
@@ -209,6 +226,13 @@ class MonoPublishingService
                 'username' => $username,
                 'password' => $password,
             ]);
+
+        if (in_array($response->status(), [401, 403], true)
+            && in_array($response->json('code'), ['invalid_credentials', 'authentication_failed'], true)) {
+            throw new PublishingConfigurationRequired(
+                'Mono login failed (HTTP '.$response->status().'). Check your username and password.'
+            );
+        }
 
         if (! $response->successful()) {
             throw new RuntimeException(

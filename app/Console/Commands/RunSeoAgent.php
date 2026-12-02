@@ -6,6 +6,7 @@ use App\Models\GscSite;
 use App\Models\SeoContentBrief;
 use App\Models\SeoKeywordGroup;
 use App\Services\ContentPublishingService;
+use App\Services\CustomerActionAlerts;
 use App\Services\ArticleImageService;
 use App\Services\KeywordGroupingService;
 use App\Services\SeoContentGenerationService;
@@ -55,11 +56,15 @@ class RunSeoAgent extends Command
         }
 
         // 3. Find new briefs and generate drafts
-        $newBriefs = SeoContentBrief::whereIn('keyword_group_id', $newGroups->pluck('id'))
-            ->where('status', 'draft')
-            ->get();
+        $newBriefs = SeoContentBrief::awaitingGeneration($site)->get();
 
         $this->info('Step 3: Generating drafts for '.$newBriefs->count().' briefs...');
+        if ($newBriefs->isEmpty() && $groupsCreated === 0 && $newGroups->isEmpty()) {
+            rescue(fn () => app(CustomerActionAlerts::class)->generationCannotStart($site));
+        } elseif ($newBriefs->isNotEmpty()) {
+            rescue(fn () => app(CustomerActionAlerts::class)->resolveGeneration($site));
+        }
+
         foreach ($newBriefs as $brief) {
             try {
                 $draft = $generationService->generateDraft($brief);

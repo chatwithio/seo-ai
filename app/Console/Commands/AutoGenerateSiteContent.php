@@ -2,12 +2,15 @@
 
 namespace App\Console\Commands;
 
+use App\Jobs\GenerateScheduledContentJob;
 use App\Models\GscSite;
 use App\Models\SeoKeyword;
 use App\Services\AccountAutomationScheduleService;
+use App\Services\CustomerActionAlerts;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Builder;
-use Symfony\Component\Process\PhpExecutableFinder;
+use Illuminate\Support\Facades\Cache;
+use Throwable;
 
 class AutoGenerateSiteContent extends Command
 {
@@ -15,7 +18,7 @@ class AutoGenerateSiteContent extends Command
         {--site-id= : Run one site only}
         {--limit= : Override the configured article count for this run}
         {--force : Ignore the configured interval}
-        {--scheduled : Run only accounts scheduled for the current local minute}
+        {--scheduled : Run due sites once the account schedule is reached}
         {--dry-run : Show selected keywords without starting generation}
         {--foreground : Run generation in this command and show its output}
         {--skip-auto-publish : Generate articles without automatic publishing}';
@@ -44,7 +47,6 @@ class AutoGenerateSiteContent extends Command
 
         $started = 0;
         $failed = 0;
-        $scheduledAccounts = 0;
         $now = now();
 
         foreach ($sites as $site) {
@@ -52,11 +54,10 @@ class AutoGenerateSiteContent extends Command
             $settings = $site->user?->publishingSetting;
 
             if ($this->option('scheduled')) {
-                if (! $settings || ! $schedules->isScheduledNow($settings, $now)) {
+                if (! $settings || ! $schedules->hasReachedScheduledTime($settings, $now)) {
                     continue;
                 }
 
-                $scheduledAccounts++;
             }
 
             if (! $this->option('force') && ! $this->isDue($site)) {
@@ -64,6 +65,12 @@ class AutoGenerateSiteContent extends Command
                     $this->line("Skipping {$site->site_url}: its interval is not due.");
                 }
 
+                continue;
+            }
+
+            $scheduled = $this->option('scheduled') && ! $this->option('dry-run');
+            $retryKey = "seo:auto-content:no-keywords:{$site->id}";
+            if ($scheduled && Cache::has($retryKey)) {
                 continue;
             }
 
@@ -76,8 +83,16 @@ class AutoGenerateSiteContent extends Command
 
             if ($keywords->isEmpty()) {
                 $this->line("No eligible keywords found for {$site->site_url}.");
+                if ($scheduled) {
+                    Cache::put($retryKey, true, now()->addMinutes(30));
+                    rescue(fn () => app(CustomerActionAlerts::class)->generationCannotStart($site));
+                }
 
                 continue;
+            }
+
+            if ($scheduled) {
+                rescue(fn () => app(CustomerActionAlerts::class)->resolveGeneration($site));
             }
 
             foreach ($keywords as $keyword) {
@@ -86,10 +101,6 @@ class AutoGenerateSiteContent extends Command
                 if ($this->option('dry-run')) {
                     continue;
                 }
-
-                $keyword->update([
-                    'content_generation_status' => SeoKeyword::CONTENT_GENERATING,
-                ]);
 
                 if ($this->option('foreground')) {
                     $exitCode = $this->call('seo:generate-content', array_filter([
@@ -107,12 +118,15 @@ class AutoGenerateSiteContent extends Command
                     continue;
                 }
 
-                $this->launch(
-                    (int) $keyword->id,
-                    (bool) $this->option('skip-auto-publish'),
-                );
-                $started++;
-                $siteStarted++;
+                try {
+                    GenerateScheduledContentJob::dispatch((int) $keyword->id, (bool) $this->option('skip-auto-publish'));
+                    $started++;
+                    $siteStarted++;
+                } catch (Throwable $e) {
+                    report($e);
+                    $this->error("Could not queue content generation for keyword {$keyword->id}.");
+                    $failed++;
+                }
             }
 
             if (! $this->option('dry-run') && $siteStarted > 0) {
@@ -120,13 +134,13 @@ class AutoGenerateSiteContent extends Command
             }
         }
 
-        if ($this->option('scheduled') && $scheduledAccounts === 0) {
+        if ($this->option('scheduled') && $started === 0 && $failed === 0 && ! $this->option('dry-run')) {
             return self::SUCCESS;
         }
 
         $this->info($this->option('dry-run')
             ? 'Dry run completed. No content was started.'
-            : "{$started} content generation task(s) completed or started; {$failed} failed.");
+            : "{$started} content generation task(s) completed or queued; {$failed} failed.");
 
         return $failed > 0 ? self::FAILURE : self::SUCCESS;
     }
@@ -152,27 +166,7 @@ class AutoGenerateSiteContent extends Command
 
     private function candidateKeywords(GscSite $site): Builder
     {
-        $averages = SeoKeyword::query()
-            ->where('site_id', $site->id)
-            ->where('user_id', $site->user_id)
-            ->where('total_impressions', '>', 0)
-            ->selectRaw('AVG(total_impressions) as impressions, AVG(total_clicks) as clicks')
-            ->first();
-
-        $query = SeoKeyword::query()
-            ->where('site_id', $site->id)
-            ->where('user_id', $site->user_id)
-            ->whereIn('content_generation_status', [
-                SeoKeyword::CONTENT_READY,
-                SeoKeyword::CONTENT_FAILED,
-            ])
-            ->where('total_impressions', '>', 0);
-
-        if ($site->auto_content_strategy === 'opportunities') {
-            $query
-                ->where('total_impressions', '>=', (float) ($averages?->impressions ?? 0))
-                ->where('total_clicks', '<=', (float) ($averages?->clicks ?? 0));
-        }
+        $query = SeoKeyword::forScheduledGeneration($site);
 
         if ($site->auto_content_strategy === 'top_clicks') {
             return $query
@@ -183,19 +177,5 @@ class AutoGenerateSiteContent extends Command
         return $query
             ->orderByDesc('total_impressions')
             ->orderByDesc('total_clicks');
-    }
-
-    private function launch(int $keywordId, bool $skipAutoPublish): void
-    {
-        $php = (new PhpExecutableFinder)->find(false) ?: 'php';
-        $skipPublishing = $skipAutoPublish ? ' --skip-auto-publish' : '';
-        $log = storage_path('logs/content-generation.log');
-
-        exec(
-            'cd '.escapeshellarg(base_path())
-            .' && '.escapeshellarg($php)
-            ." artisan seo:generate-content --keyword-ids={$keywordId}{$skipPublishing}"
-            .' >> '.escapeshellarg($log).' 2>&1 &',
-        );
     }
 }

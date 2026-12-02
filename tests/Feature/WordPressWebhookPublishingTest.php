@@ -63,15 +63,15 @@ class WordPressWebhookPublishingTest extends TestCase
     public static function invalidResponses(): array
     {
         return [
-            'plugin rejection with HTTP 200' => [['success' => false, 'msg' => 'No action defined']],
-            'HTML response' => ['<html>Login required</html>'],
-            'missing post ID' => [['success' => true]],
-            'zero post ID' => [['success' => true, 'data' => ['post_id' => 0]]],
+            'plugin rejection with HTTP 200' => [['success' => false, 'msg' => 'No action defined'], 'failed'],
+            'HTML response' => ['<html>Login required</html>', 'processing'],
+            'missing post ID' => [['success' => true], 'processing'],
+            'zero post ID' => [['success' => true, 'data' => ['post_id' => 0]], 'processing'],
         ];
     }
 
     #[DataProvider('invalidResponses')]
-    public function test_invalid_receipts_are_logged_as_failures(array|string $body): void
+    public function test_invalid_receipts_are_logged_without_marking_the_article_published(array|string $body, string $status): void
     {
         $draft = $this->draft();
         Http::fake(['*' => Http::response($body)]);
@@ -82,8 +82,8 @@ class WordPressWebhookPublishingTest extends TestCase
             $this->assertStringContainsString('WP Webhooks did not confirm post creation', $e->getMessage());
         }
         $this->assertSame('approved', $draft->fresh()->status);
-        $this->assertSame('failed', ContentPublicationAttempt::first()->status);
-        $this->assertDatabaseHas('seo_audit_logs', ['entity_id' => $draft->id, 'action' => 'content_delivery_failed']);
+        $this->assertSame($status, $draft->publicationAttempts()->sole()->status);
+        $this->assertDatabaseHas('seo_audit_logs', ['entity_id' => $draft->id, 'action' => $status === 'failed' ? 'content_delivery_failed' : 'content_delivery_unconfirmed']);
     }
 
     public function test_custom_wordpress_receiver_keeps_existing_payload_and_response_contract(): void
@@ -214,6 +214,48 @@ class WordPressWebhookPublishingTest extends TestCase
         $this->assertSame(['wordpress_webhook'], $service->publishAutomatically($draft)['succeeded']);
         $this->assertSame([], $service->publishAutomatically($draft)['attempted']);
         Http::assertSentCount(1);
+    }
+
+    public function test_unconfirmed_wordpress_delivery_blocks_resend_and_fallback(): void
+    {
+        $draft = $this->draft();
+        PublishingSetting::where('user_id', $draft->user_id)->update([
+            'auto_publish_enabled' => true,
+            'wordpress_webhook_priority' => 1,
+        ]);
+        Http::fake(['*' => Http::failedConnection()]);
+        $service = app(ContentPublishingService::class);
+
+        $first = $service->publishAutomatically($draft);
+        $second = $service->publishAutomatically($draft);
+
+        $this->assertSame(['wordpress_webhook'], $first['attempted']);
+        $this->assertSame(['wordpress_webhook'], $second['attempted']);
+        $this->assertSame([], $second['succeeded']);
+        $this->assertSame('processing', $draft->publicationAttempts()->sole()->status);
+        $this->assertStringContainsString('unconfirmed', $second['failed']['wordpress_webhook']);
+    }
+
+    public function test_confirmed_remote_receipt_reconciles_an_uncertain_attempt_without_resending(): void
+    {
+        $draft = $this->draft();
+        Http::fake(['*' => Http::failedConnection()]);
+        try {
+            app(ContentPublishingService::class)->publish($draft, 'wordpress_webhook');
+        } catch (\App\Exceptions\PublicationInProgress) {
+            // Simulate a response lost after delivery.
+        }
+
+        $attempt = $draft->publicationAttempts()->sole();
+        $options = ['attempt' => $attempt->id, '--external-id' => '2301', '--published-url' => 'https://example.com/confirmed'];
+        $this->artisan('seo:reconcile-publication', $options)->assertExitCode(2);
+        $this->travel(61)->minutes();
+        $this->artisan('seo:reconcile-publication', $options)->assertSuccessful();
+
+        $this->assertSame('succeeded', $attempt->refresh()->status);
+        $this->assertSame('2301', $attempt->external_id);
+        $this->assertSame('https://example.com/confirmed', $draft->refresh()->published_url);
+        $this->assertTrue(app(ContentPublishingService::class)->publish($draft, 'wordpress_webhook')['already_delivered']);
     }
 
 }

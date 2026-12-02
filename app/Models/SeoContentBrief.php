@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 
 class SeoContentBrief extends Model
@@ -27,5 +28,12 @@ class SeoContentBrief extends Model
     public function draft()
     {
         return $this->hasOne(SeoContentDraft::class, 'brief_id');
+    }
+
+    public function scopeAwaitingGeneration(Builder $query, GscSite $site): Builder
+    {
+        return $query->where('user_id', $site->user_id)->whereHas('group', fn (Builder $group) => $group
+            ->where('site_id', $site->id)->whereIn('status', ['new', 'brief_generated']))
+            ->where('status', 'draft')->whereDoesntHave('draft');
     }
 }

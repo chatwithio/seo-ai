@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\SeoContentDrafts\Schemas;
 
 use App\Models\SeoContentBrief;
+use App\Models\SeoContentDraft;
 use App\Models\SeoKeywordGroup;
 use Filament\Forms\Components\DateTimePicker;
 use Filament\Forms\Components\FileUpload;
@@ -11,6 +12,7 @@ use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
+use Filament\Infolists\Components\TextEntry;
 use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
@@ -175,6 +177,13 @@ class SeoContentDraftForm
                                             ])
                                             ->default('draft')
                                             ->required(),
+                                        TextEntry::make('publication_blockers')
+                                            ->label('Why this article needs review')
+                                            ->visible(fn (?SeoContentDraft $record): bool => $record?->status === 'needs_review'
+                                                && ! empty($record->quality_checks['blocking_issues']))
+                                            ->state(fn (?SeoContentDraft $record): array => $record?->quality_checks['blocking_issues'] ?? [])
+                                            ->listWithLineBreaks()
+                                            ->bulleted(),
                                     ]),
 
                                 Section::make('Featured Image')

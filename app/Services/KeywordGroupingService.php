@@ -18,22 +18,12 @@ class KeywordGroupingService
 
     public function groupKeywordsForSite(GscSite $site, ?int $limit = null, bool $applyAgentStrategy = true)
     {
-        $query = SeoKeyword::where('site_id', $site->id)
-            ->whereNotIn('id', function ($q) {
-                $q->select('keyword_id')->from('seo_keyword_group_keywords');
-            });
+        $query = SeoKeyword::forAgentGrouping($site, $applyAgentStrategy)->orderByDesc('total_impressions');
 
         $limit = max(1, min($limit ?? ($site->grouping_limit ?: 50), 200));
 
-        if ($applyAgentStrategy && $site->agent_strategy === 'low_ctr') {
-            $query
-                ->where('total_impressions', '>=', $site->min_impressions ?: 100)
-                ->where('total_clicks', '<=', $site->max_clicks ?: 10)
-                ->orderByDesc('total_impressions');
-        } else {
-            $query
-                ->orderByDesc('total_impressions')
-                ->orderByDesc('total_clicks');
+        if (! $applyAgentStrategy || $site->agent_strategy !== 'low_ctr') {
+            $query->orderByDesc('total_clicks');
         }
 
         $keywords = $query->limit($limit)->get();

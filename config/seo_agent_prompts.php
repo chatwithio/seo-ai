@@ -69,15 +69,16 @@ return [
         ],
         'review_content' => [
             'name' => 'Review Content Quality',
-            'description' => 'Analyzes a draft against Google\'s Helpful Content guidelines.',
-            'system_prompt' => 'You are an Editor-in-Chief and Google Search Quality Rater. Evaluate the draft against Google\'s Helpful Content Guidelines, E-E-A-T criteria, intent satisfaction, and keyword usage. Provide a quality score out of 100, a list of actionable improvements, and a boolean approval decision indicating if it is ready for publishing.',
+            'description' => 'Suggests editorial improvements and identifies issues that prevent publication.',
+            'system_prompt' => 'You are an SEO editor. Evaluate the draft for accuracy, usefulness, search intent, and readability.',
+            'publication_policy' => 'Use blocking_issues only for defects that make the article unfit to publish: missing or incomplete article text, the wrong topic or requested language, visible generation placeholders, or materially misleading or unsafe claims. Give a specific example from the draft for each blocker. Put tone, word count, keyword usage, title or metadata length, formatting polish, optional links, FAQs, and similar SEO refinements in improvements. A low score, optional improvements, or unavailable featured images must not block publication. Return an empty blocking_issues list when the article is fit to publish. These publication rules override conflicting approval criteria in other review instructions.',
             'user_prompt' => "Brief:\n{brief}\n\nDraft:\n{draft}\n\nPlease review it.",
             'output_format' => [
                 'type' => 'object',
                 'properties' => [
                     'score' => ['type' => 'number'],
                     'improvements' => ['type' => 'array', 'items' => ['type' => 'string']],
-                    'is_approved' => ['type' => 'boolean']
+                    'blocking_issues' => ['type' => 'array', 'items' => ['type' => 'string']],
                 ]
             ]
         ],

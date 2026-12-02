@@ -12,20 +12,18 @@ Artisan::command('inspire', function () {
 
 Schedule::call(function () {
     $sites = GscSite::where('is_active', true)
-        ->whereDoesntHave(
-            'googleOauthToken',
-            fn ($query) => $query->where('is_onboarding', true),
-        )
+        ->withDailyGoogleAccess()
         ->get();
+    $date = now()->subDays(config('seo_agent.import_delay_days', 3))->toDateString();
     foreach ($sites as $site) {
-        dispatch(new ImportGscKeywordsJob($site->id));
+        dispatch(new ImportGscKeywordsJob($site->id, $date));
     }
 })->dailyAt('02:00');
 
 Schedule::call(function () {
     $sites = GscSite::where('is_active', true)->get();
     foreach ($sites as $site) {
-        Artisan::call('seo:aggregate-keywords', ['site_id' => $site->id]);
+        rescue(fn () => Artisan::call('seo:aggregate-keywords', ['site_id' => $site->id]));
     }
 })->dailyAt('04:00');
 
@@ -35,7 +33,7 @@ Schedule::call(function () {
         ->where('auto_content_enabled', false)
         ->get();
     foreach ($sites as $site) {
-        Artisan::call('seo:run-agent', ['site_id' => $site->id]);
+        rescue(fn () => Artisan::call('seo:run-agent', ['site_id' => $site->id]));
     }
 })->dailyAt('06:00');
 
@@ -49,6 +47,14 @@ Schedule::command('seo:send-weekly-emails')
     ->at('09:00')
     ->withoutOverlapping();
 
+Schedule::command('seo:send-customer-action-alerts')
+    ->everyFiveMinutes()
+    ->onOneServer()
+    ->withoutOverlapping(10)
+    ->runInBackground();
+
+Schedule::command('seo:check-automation-health')->hourly()->onOneServer()->withoutOverlapping(10)->runInBackground();
+
 Schedule::command('seo:refresh-content-improvements')
     ->mondays()
     ->at('05:00')
@@ -56,6 +62,11 @@ Schedule::command('seo:refresh-content-improvements')
     ->appendOutputTo(storage_path('logs/content-improvements.log'));
 
 Schedule::command('queue:work --stop-when-empty --sleep=1 --tries=1 --timeout=1800 --max-time=1740')
+    ->everyMinute()
+    ->withoutOverlapping(35)
+    ->runInBackground();
+
+Schedule::command('queue:work --queue=scheduled-content --stop-when-empty --sleep=1 --tries=1 --timeout=1800 --max-time=1740')
     ->everyMinute()
     ->withoutOverlapping(35)
     ->runInBackground();

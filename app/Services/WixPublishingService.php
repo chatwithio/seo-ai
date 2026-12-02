@@ -2,10 +2,13 @@
 
 namespace App\Services;
 
+use App\Exceptions\PublishingConfigurationRequired;
+use App\Exceptions\PublicationInProgress;
 use App\Models\ContentPublicationAttempt;
 use App\Models\SeoContentDraft;
 use App\Models\SitePublishingConnection;
 use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -94,8 +97,15 @@ class WixPublishingService
                 ->post(self::BASE_URL.'/blog/v3/draft-posts', [
                     'draftPost' => $draftPost,
                     'publish' => false,
-                ])
-                ->throw();
+                ]);
+
+            if ($this->isCredentialRejection($response)) {
+                throw new PublishingConfigurationRequired(
+                    'Wix rejected the API key or site permissions (HTTP '.$response->status().').'
+                );
+            }
+
+            $response->throw();
 
             $draftPostId = (string) ($response->json('draftPost.id') ?: '');
         }
@@ -115,14 +125,22 @@ class WixPublishingService
             $published = $this->request($connection)
                 ->withBody('{}', 'application/json')
                 ->post(self::BASE_URL.'/blog/v3/draft-posts/'.rawurlencode($draftPostId).'/publish');
+            $publishRejected = $this->isCredentialRejection($published);
 
-            if (! $published->successful()) {
-                // If already published, verify post existence
+            $postId = $published->successful() ? ($published->json('postId') ?? $published->json('post.id')) : null;
+            if (! is_string($postId) || $postId === '') {
                 $published = $this->request($connection)
                     ->get(self::BASE_URL.'/blog/v3/posts/'.rawurlencode($draftPostId));
+                $postId = $published->successful() ? $published->json('post.id') : null;
             }
 
-            $postId = (string) ($published->json('postId') ?? $published->json('post.id') ?? $draftPostId);
+            if (! is_string($postId) || $postId === '') {
+                if ($publishRejected) {
+                    throw new PublishingConfigurationRequired('Wix rejected the request to publish the saved draft. Check the API key and blog publishing permissions.');
+                }
+
+                throw new PublicationInProgress('Wix saved the draft but did not confirm that the post is live. Check the Wix blog before retrying.');
+            }
 
             // Fetch live post details to get slug and URL
             $postDetails = $this->request($connection)
@@ -145,6 +163,12 @@ class WixPublishingService
             'published_url' => $publishedUrl ?? null,
             'external_id' => $draftPostId,
         ];
+    }
+
+    private function isCredentialRejection(Response $response): bool
+    {
+        return in_array($response->status(), [401, 403], true)
+            && in_array($response->json('details.applicationError.code'), ['UNAUTHENTICATED', 'PERMISSION_DENIED', 'INVALID_API_KEY'], true);
     }
 
     /**
@@ -452,7 +476,9 @@ class WixPublishingService
         $settings = $connection->settings ?? [];
 
         if (blank($credentials['api_key'] ?? null) || blank($settings['wix_site_id'] ?? null)) {
-            throw new RuntimeException('Wix API key and Wix Site ID are required.');
+            throw new PublishingConfigurationRequired(
+                'Wix publishing needs an API key and a Wix Site ID before articles can be delivered.',
+            );
         }
 
         return Http::baseUrl(self::BASE_URL)

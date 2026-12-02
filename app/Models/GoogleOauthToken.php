@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 
 class GoogleOauthToken extends Model
@@ -26,5 +27,12 @@ class GoogleOauthToken extends Model
     public function sites()
     {
         return $this->hasMany(GscSite::class, 'google_oauth_token_id');
+    }
+
+    public function scopeReadyForDailyImport(Builder $query): Builder
+    {
+        return $query->where(fn (Builder $token) => $token
+            ->where('is_onboarding', false)
+            ->orWhereNotNull('onboarding_keywords_imported_at'));
     }
 }

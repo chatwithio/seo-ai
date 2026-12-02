@@ -9,7 +9,6 @@ use App\Services\AccountOnboardingService;
 use App\Services\BackgroundTaskManager;
 use App\Services\GoogleSearchConsoleService;
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\Cache;
 use Symfony\Component\Process\PhpExecutableFinder;
 
 class SyncGoogleSearchConsoleSites extends Command
@@ -39,7 +38,7 @@ class SyncGoogleSearchConsoleSites extends Command
             : null;
         $lockKey = 'seo:sync-gsc-sites:lock:user:'.$userId;
 
-        if (Cache::has($lockKey)) {
+        if (BackgroundTaskManager::getLock($lockKey)) {
             $this->error('A site sync is already running for this user.');
 
             return self::FAILURE;
@@ -95,23 +94,28 @@ class SyncGoogleSearchConsoleSites extends Command
                 ]);
 
                 try {
-                    if (! str_contains($token->scope ?? '', 'https://www.googleapis.com/auth/webmasters.readonly')) {
+                    $scopes = explode(' ', (string) $token->scope);
+                    if (! array_intersect($scopes, ['https://www.googleapis.com/auth/webmasters.readonly', 'https://www.googleapis.com/auth/webmasters'])) {
                         throw new \RuntimeException('Search Console permission is missing. Reconnect this Google account and approve Search Console access.');
                     }
 
                     foreach ($service->listSites($token) as $siteData) {
-                        GscSite::updateOrCreate(
+                        if ($siteData['permissionLevel'] === 'siteUnverified') {
+                            continue;
+                        }
+
+                        $site = GscSite::firstOrNew(
                             [
                                 'user_id' => $userId,
                                 'site_url' => $siteData['siteUrl'],
                             ],
-                            [
-                                'google_oauth_token_id' => $token->id,
-                                'name' => parse_url($siteData['siteUrl'], PHP_URL_HOST) ?: $siteData['siteUrl'],
-                                'permission_level' => $siteData['permissionLevel'],
-                                'is_active' => true,
-                            ],
+                            ['is_active' => true],
                         );
+                        $site->fill([
+                            'google_oauth_token_id' => $token->id,
+                            'name' => parse_url($siteData['siteUrl'], PHP_URL_HOST) ?: $siteData['siteUrl'],
+                            'permission_level' => $siteData['permissionLevel'],
+                        ])->save();
                         $syncedCount++;
 
                         BackgroundTaskManager::update($lockKey, [

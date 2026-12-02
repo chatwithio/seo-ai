@@ -8,14 +8,22 @@ use Google\Client;
 use Google\Service\Oauth2;
 use GuzzleHttp\HandlerStack;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 use Psr\Http\Message\RequestInterface;
 use Symfony\Component\Process\PhpExecutableFinder;
 
 class GoogleSearchConsoleAuthController extends Controller
 {
-    public function redirect()
+    public function redirect(Request $request)
     {
+        $state = Str::random(64);
+        $request->session()->put('google_connect', [
+            'state' => $state,
+            'user_id' => (int) $request->user()->getAuthIdentifier(),
+            'expires_at' => now()->addMinutes(10)->timestamp,
+        ]);
         $client = $this->getClient();
+        $client->setState($state);
         $authUrl = $client->createAuthUrl();
 
         return redirect()->away($authUrl);
@@ -23,15 +31,25 @@ class GoogleSearchConsoleAuthController extends Controller
 
     public function callback(Request $request, AccountOnboardingService $onboarding)
     {
-        if (! $request->has('code')) {
-            return redirect('/admin')->with('error', 'Google OAuth failed.');
+        $connection = $request->session()->pull('google_connect');
+        $state = $request->query('state');
+        $code = $request->query('code');
+        if (! is_array($connection) || ! is_string($state) || ! is_string($code) || $code === ''
+            || $connection['user_id'] !== (int) $request->user()->getAuthIdentifier()
+            || $connection['expires_at'] <= now()->timestamp
+            || ! hash_equals($connection['state'], $state)) {
+            return redirect('/admin')->with('error', 'Google connection could not be verified. Start Connect Google Account again.');
         }
 
         $client = $this->getClient();
-        $token = $client->fetchAccessTokenWithAuthCode($request->code);
+        $token = $client->fetchAccessTokenWithAuthCode($code);
 
         if (isset($token['error'])) {
             return redirect('/admin')->with('error', 'Google OAuth failed: '.$token['error']);
+        }
+
+        if (empty($token['access_token'])) {
+            return redirect('/admin')->with('error', 'Google did not return an access token. Start Connect Google Account again.');
         }
 
         $client->setAccessToken($token);
@@ -62,7 +80,8 @@ class GoogleSearchConsoleAuthController extends Controller
                 'access_token' => $token['access_token'],
                 'refresh_token' => $token['refresh_token'] ?? ($existing ? $existing->refresh_token : null),
                 'expires_at' => isset($token['expires_in']) ? now()->addSeconds($token['expires_in']) : null,
-                'scope' => $token['scope'] ?? null,
+                'scope' => $token['scope'] ?? $existing?->scope,
+                'authorization_revision' => (string) Str::uuid(),
             ]
         );
         $onboarding->start($googleToken);
@@ -82,7 +101,7 @@ class GoogleSearchConsoleAuthController extends Controller
             ? 'Google account reconnected. Refreshing its Search Console sites now...'
             : 'Google account connected. We are checking which Search Console sites you can access.';
 
-        return redirect('/admin/onboarding')->with('success', $message);
+        return redirect($googleToken->is_onboarding ? '/admin/onboarding' : '/admin')->with('success', $message);
     }
 
     private function getClient(): Client

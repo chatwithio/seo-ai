@@ -27,6 +27,7 @@ use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Schema;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -49,6 +50,8 @@ class PublishingSettings extends Page
 
     protected string $view = 'filament.pages.publishing-settings';
 
+    private const MAX_MONO_CONNECTIONS = 5;
+
     /**
      * @var array<string, mixed>
      */
@@ -66,6 +69,76 @@ class PublishingSettings extends Page
                 'content_api_key_hash' => hash('sha256', $apiCode),
             ]);
         }
+
+        $wixConnections = SitePublishingConnection::query()
+            ->whereHas('site', fn ($query) => $query->where('is_active', true)->where('user_id', auth()->id()))
+            ->where('user_id', auth()->id())
+            ->where('provider', 'wix')
+            ->with('site:id,site_url')
+            ->orderByDesc('is_enabled')
+            ->orderByDesc('updated_at')
+            ->orderByDesc('id')
+            ->take(1)
+            ->get()
+            ->map(fn (SitePublishingConnection $connection): array => [
+                'site_id'    => $connection->site_id,
+                'is_enabled' => $connection->is_enabled,
+                'priority'   => $connection->priority,
+                'api_key'    => $connection->credentials['api_key'] ?? '',
+                'wix_site_id' => $connection->settings['wix_site_id'] ?? '',
+                'member_id'  => $connection->settings['member_id'] ?? '',
+                'post_status' => $connection->settings['post_status'] ?? 'draft',
+            ])
+            ->values()
+            ->all();
+
+        $monoBlogConnections = SitePublishingConnection::query()
+            ->whereHas('site', fn ($query) => $query->where('is_active', true)->where('user_id', auth()->id()))
+            ->where('user_id', auth()->id())
+            ->whereIn('provider', ['mono_blog', 'mono'])
+            ->with('site:id,site_url')
+            ->orderByDesc('is_enabled')
+            ->orderByRaw('CASE WHEN provider = ? THEN 0 ELSE 1 END', ['mono_blog'])
+            ->orderByDesc('updated_at')
+            ->orderByDesc('id')
+            ->get()
+            ->unique('site_id')
+            ->take(self::MAX_MONO_CONNECTIONS)
+            ->map(fn (SitePublishingConnection $connection): array => [
+                'site_id'     => $connection->site_id,
+                'is_enabled'  => $connection->is_enabled,
+                'priority'    => $connection->priority,
+                'username'    => $connection->credentials['username'] ?? '',
+                'password'    => $connection->credentials['password'] ?? '',
+                'site_url'    => $connection->settings['site_url'] ?? '',
+                'author_name' => $connection->settings['author_name'] ?? '',
+                'post_status' => $connection->settings['post_status'] ?? 'publish',
+            ])
+            ->values()
+            ->all();
+
+        $monoSiteConnections = SitePublishingConnection::query()
+            ->whereHas('site', fn ($query) => $query->where('is_active', true)->where('user_id', auth()->id()))
+            ->where('user_id', auth()->id())
+            ->where('provider', 'mono_site')
+            ->with('site:id,site_url')
+            ->orderByDesc('is_enabled')
+            ->orderByDesc('updated_at')
+            ->orderByDesc('id')
+            ->take(self::MAX_MONO_CONNECTIONS)
+            ->get()
+            ->map(fn (SitePublishingConnection $connection): array => [
+                'site_id'         => $connection->site_id,
+                'is_enabled'      => $connection->is_enabled,
+                'priority'        => $connection->priority,
+                'api_token'       => $connection->credentials['api_token'] ?? $connection->credentials['token'] ?? '',
+                'base_url'        => $connection->settings['base_url'] ?? config('services.mono.base_url', 'https://qc-api.yggdrasil.dev-mono.net/api/v1'),
+                'template_id'     => $connection->settings['template_id'] ?? config('services.mono.template_id', ''),
+                'business_type'   => $connection->settings['business_type'] ?? 'consultancy',
+                'tone_of_voice'   => $connection->settings['tone_of_voice'] ?? 'Professional',
+                'target_audience' => $connection->settings['target_audience'] ?? 'B2B',
+            ])
+            ->all();
 
         $this->form->fill([
             ...$settings->only([
@@ -90,57 +163,9 @@ class PublishingSettings extends Page
             ]),
             'content_api_list_url' => url('/api/v1/content'),
             'content_api_unread_url' => url('/api/v1/content/unread'),
-            'wix_connections' => SitePublishingConnection::query()
-                ->whereHas('site', fn ($query) => $query->where('is_active', true)->where('user_id', auth()->id()))
-                ->where('user_id', auth()->id())
-                ->where('provider', 'wix')
-                ->with('site:id,site_url')
-                ->get()
-                ->map(fn (SitePublishingConnection $connection): array => [
-                    'site_id'    => $connection->site_id,
-                    'is_enabled' => $connection->is_enabled,
-                    'priority'   => $connection->priority,
-                    'api_key'    => $connection->credentials['api_key'] ?? '',
-                    'wix_site_id' => $connection->settings['wix_site_id'] ?? '',
-                    'member_id'  => $connection->settings['member_id'] ?? '',
-                    'post_status' => $connection->settings['post_status'] ?? 'draft',
-                ])
-                ->all(),
-            'mono_blog_connections' => SitePublishingConnection::query()
-                ->whereHas('site', fn ($query) => $query->where('is_active', true)->where('user_id', auth()->id()))
-                ->where('user_id', auth()->id())
-                ->whereIn('provider', ['mono_blog', 'mono'])
-                ->with('site:id,site_url')
-                ->get()
-                ->map(fn (SitePublishingConnection $connection): array => [
-                    'site_id'     => $connection->site_id,
-                    'is_enabled'  => $connection->is_enabled,
-                    'priority'    => $connection->priority,
-                    'username'    => $connection->credentials['username'] ?? '',
-                    'password'    => $connection->credentials['password'] ?? '',
-                    'site_url'    => $connection->settings['site_url'] ?? '',
-                    'author_name' => $connection->settings['author_name'] ?? '',
-                    'post_status' => $connection->settings['post_status'] ?? 'publish',
-                ])
-                ->all(),
-            'mono_site_connections' => SitePublishingConnection::query()
-                ->whereHas('site', fn ($query) => $query->where('is_active', true)->where('user_id', auth()->id()))
-                ->where('user_id', auth()->id())
-                ->where('provider', 'mono_site')
-                ->with('site:id,site_url')
-                ->get()
-                ->map(fn (SitePublishingConnection $connection): array => [
-                    'site_id'         => $connection->site_id,
-                    'is_enabled'      => $connection->is_enabled,
-                    'priority'        => $connection->priority,
-                    'api_token'       => $connection->credentials['api_token'] ?? $connection->credentials['token'] ?? '',
-                    'base_url'        => $connection->settings['base_url'] ?? config('services.mono.base_url', 'https://qc-api.yggdrasil.dev-mono.net/api/v1'),
-                    'template_id'     => $connection->settings['template_id'] ?? config('services.mono.template_id', ''),
-                    'business_type'   => $connection->settings['business_type'] ?? 'consultancy',
-                    'tone_of_voice'   => $connection->settings['tone_of_voice'] ?? 'Professional',
-                    'target_audience' => $connection->settings['target_audience'] ?? 'B2B',
-                ])
-                ->all(),
+            'wix_connections' => $wixConnections,
+            'mono_blog_connections' => $monoBlogConnections,
+            'mono_site_connections' => $monoSiteConnections,
         ]);
     }
 
@@ -165,7 +190,7 @@ class PublishingSettings extends Page
                             ->helperText(fn (): string => 'New accounts receive a staggered, non-round time automatically. All times use the system timezone: '.config('app.timezone', 'UTC').'.'),
                         Toggle::make('auto_publish_enabled')
                             ->label('Auto-publish new articles')
-                            ->helperText('Publishing starts only after the AI quality review approves the article.')
+                            ->helperText('Articles publish automatically when the AI review finds no publication blockers. Optional editorial suggestions do not delay delivery.')
                             ->live(),
                         Toggle::make('auto_publish_multiple_channels')
                             ->label('Send each article through every enabled method')
@@ -486,7 +511,7 @@ class PublishingSettings extends Page
                                             ])
                                             ->columns(2)
                                             ->collapsible()
-                                            ->maxItems(5),
+                                            ->maxItems(self::MAX_MONO_CONNECTIONS),
                                         Actions::make([
                                             Action::make('testMonoBlogConnection')
                                                 ->label('Test Mono Blog connection')
@@ -601,7 +626,7 @@ class PublishingSettings extends Page
                                             ])
                                             ->columns(2)
                                             ->collapsible()
-                                            ->maxItems(5),
+                                            ->maxItems(self::MAX_MONO_CONNECTIONS),
                                         Actions::make([
                                             Action::make('testMonoSiteConnection')
                                                 ->label('Test Mono Quick Creator API')
@@ -729,53 +754,83 @@ class PublishingSettings extends Page
     public function save(): void
     {
         $data = $this->form->getState();
-        $apiCode = (string) ($data['content_api_key'] ?? '');
 
         $this->validateAutomaticPublishing($data);
 
-        PublishingSetting::updateOrCreate(
-            ['user_id' => auth()->id()],
-            [
-                ...Arr::only($data, [
-                    'content_api_enabled',
-                    'content_api_key',
-                    'auto_publish_enabled',
-                    'auto_publish_multiple_channels',
-                    'automation_publish_time',
-                    'general_webhook_enabled',
-                    'general_webhook_url',
-                    'general_webhook_secret',
-                    'general_webhook_priority',
-                    'wordpress_webhook_enabled',
-                    'wordpress_webhook_url',
-                    'wordpress_webhook_secret',
-                    'wordpress_webhook_priority',
-                    'wordpress_email_enabled',
-                    'wordpress_email',
-                    'wordpress_email_priority',
-                    'wordpress_post_status',
-                    'wordpress_post_author',
-                ]),
-                'content_api_key_hash' => filled($apiCode) ? hash('sha256', $apiCode) : null,
-            ],
-        );
+        $this->persist($data);
 
+        Notification::make()
+            ->title('Publishing settings saved')
+            ->body('Your publishing methods have been updated.')
+            ->success()
+            ->send();
+    }
+
+    /**
+     * Persist the publishing settings and every site connection atomically so a
+     * failure part-way through rolls back both the settings write and the
+     * connection disable/rewrite.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    protected function persist(array $data): void
+    {
+        DB::transaction(function () use ($data): void {
+            $userId = (int) auth()->id();
+            $apiCode = (string) ($data['content_api_key'] ?? '');
+
+            PublishingSetting::updateOrCreate(
+                ['user_id' => $userId],
+                [
+                    ...Arr::only($data, [
+                        'content_api_enabled',
+                        'content_api_key',
+                        'auto_publish_enabled',
+                        'auto_publish_multiple_channels',
+                        'automation_publish_time',
+                        'general_webhook_enabled',
+                        'general_webhook_url',
+                        'general_webhook_secret',
+                        'general_webhook_priority',
+                        'wordpress_webhook_enabled',
+                        'wordpress_webhook_url',
+                        'wordpress_webhook_secret',
+                        'wordpress_webhook_priority',
+                        'wordpress_email_enabled',
+                        'wordpress_email',
+                        'wordpress_email_priority',
+                        'wordpress_post_status',
+                        'wordpress_post_author',
+                    ]),
+                    'content_api_key_hash' => filled($apiCode) ? hash('sha256', $apiCode) : null,
+                ],
+            );
+
+            $this->persistWixConnections($userId, $data['wix_connections'] ?? []);
+            $this->persistMonoBlogConnections($userId, $data['mono_blog_connections'] ?? []);
+            $this->persistMonoSiteConnections($userId, $data['mono_site_connections'] ?? []);
+
+            app(AccountOnboardingService::class)->markPublishingReviewedForUser($userId);
+        });
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $connections
+     */
+    private function persistWixConnections(int $userId, array $connections): void
+    {
         SitePublishingConnection::query()
-            ->whereHas('site', fn ($query) => $query->where('is_active', true)->where('user_id', auth()->id()))
-            ->where('user_id', auth()->id())
+            ->whereHas('site', fn ($query) => $query->where('is_active', true)->where('user_id', $userId))
+            ->where('user_id', $userId)
             ->where('provider', 'wix')
             ->update(['is_enabled' => false]);
 
-        foreach ($data['wix_connections'] ?? [] as $connectionData) {
-            $site = GscSite::query()
-                ->where('is_active', true)
-                ->where('user_id', auth()->id())
-                ->findOrFail((int) ($connectionData['site_id'] ?? 0));
+        foreach ($this->dedupeBySiteId($connections) as $connectionData) {
+            $site = $this->resolveSite($userId, $connectionData['site_id'] ?? null);
 
             SitePublishingConnection::updateOrCreate(
-                ['user_id' => auth()->id(), 'provider' => 'wix'],
+                ['user_id' => $userId, 'provider' => 'wix', 'site_id' => $site->id],
                 [
-                    'site_id'     => $site->id,
                     'is_enabled'  => (bool) ($connectionData['is_enabled'] ?? false),
                     'priority'    => (int) ($connectionData['priority'] ?? 40),
                     'credentials' => ['api_key' => (string) ($connectionData['api_key'] ?? '')],
@@ -787,23 +842,25 @@ class PublishingSettings extends Page
                 ],
             );
         }
+    }
 
+    /**
+     * @param  array<int, array<string, mixed>>  $connections
+     */
+    private function persistMonoBlogConnections(int $userId, array $connections): void
+    {
         SitePublishingConnection::query()
-            ->whereHas('site', fn ($query) => $query->where('is_active', true)->where('user_id', auth()->id()))
-            ->where('user_id', auth()->id())
+            ->whereHas('site', fn ($query) => $query->where('is_active', true)->where('user_id', $userId))
+            ->where('user_id', $userId)
             ->whereIn('provider', ['mono', 'mono_blog'])
             ->update(['is_enabled' => false]);
 
-        foreach ($data['mono_blog_connections'] ?? [] as $connectionData) {
-            $site = GscSite::query()
-                ->where('is_active', true)
-                ->where('user_id', auth()->id())
-                ->findOrFail((int) ($connectionData['site_id'] ?? 0));
+        foreach ($this->dedupeBySiteId($connections) as $connectionData) {
+            $site = $this->resolveSite($userId, $connectionData['site_id'] ?? null);
 
             SitePublishingConnection::updateOrCreate(
-                ['user_id' => auth()->id(), 'provider' => 'mono_blog'],
+                ['user_id' => $userId, 'provider' => 'mono_blog', 'site_id' => $site->id],
                 [
-                    'site_id'     => $site->id,
                     'is_enabled'  => (bool) ($connectionData['is_enabled'] ?? false),
                     'priority'    => (int) ($connectionData['priority'] ?? 50),
                     'credentials' => [
@@ -818,23 +875,25 @@ class PublishingSettings extends Page
                 ],
             );
         }
+    }
 
+    /**
+     * @param  array<int, array<string, mixed>>  $connections
+     */
+    private function persistMonoSiteConnections(int $userId, array $connections): void
+    {
         SitePublishingConnection::query()
-            ->whereHas('site', fn ($query) => $query->where('is_active', true)->where('user_id', auth()->id()))
-            ->where('user_id', auth()->id())
+            ->whereHas('site', fn ($query) => $query->where('is_active', true)->where('user_id', $userId))
+            ->where('user_id', $userId)
             ->where('provider', 'mono_site')
             ->update(['is_enabled' => false]);
 
-        foreach ($data['mono_site_connections'] ?? [] as $connectionData) {
-            $site = GscSite::query()
-                ->where('is_active', true)
-                ->where('user_id', auth()->id())
-                ->findOrFail((int) ($connectionData['site_id'] ?? 0));
+        foreach ($this->dedupeBySiteId($connections) as $connectionData) {
+            $site = $this->resolveSite($userId, $connectionData['site_id'] ?? null);
 
             SitePublishingConnection::updateOrCreate(
-                ['user_id' => auth()->id(), 'provider' => 'mono_site'],
+                ['user_id' => $userId, 'provider' => 'mono_site', 'site_id' => $site->id],
                 [
-                    'site_id'     => $site->id,
                     'is_enabled'  => (bool) ($connectionData['is_enabled'] ?? false),
                     'priority'    => (int) ($connectionData['priority'] ?? 60),
                     'credentials' => [
@@ -850,13 +909,30 @@ class PublishingSettings extends Page
                 ],
             );
         }
-        app(AccountOnboardingService::class)->markPublishingReviewedForUser((int) auth()->id());
+    }
 
-        Notification::make()
-            ->title('Publishing settings saved')
-            ->body('Your publishing methods have been updated.')
-            ->success()
-            ->send();
+    private function resolveSite(int $userId, int|string|null $siteId): GscSite
+    {
+        return GscSite::query()
+            ->where('is_active', true)
+            ->where('user_id', $userId)
+            ->findOrFail((int) $siteId);
+    }
+
+    /**
+     * Collapse duplicate repeater entries so each site is persisted exactly
+     * once. When the same site is submitted more than once the last entry wins.
+     *
+     * @param  array<int, array<string, mixed>>  $connections
+     * @return array<int, array<string, mixed>>
+     */
+    private function dedupeBySiteId(array $connections): array
+    {
+        return array_values(
+            collect($connections)
+                ->keyBy(fn (array $connection): int => (int) ($connection['site_id'] ?? 0))
+                ->all()
+        );
     }
 
     private function newApiCode(): string

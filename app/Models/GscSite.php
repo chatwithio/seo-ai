@@ -3,6 +3,8 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Builder;
+use LogicException;
 
 class GscSite extends Model
 {
@@ -34,6 +36,22 @@ class GscSite extends Model
     public function googleOauthToken()
     {
         return $this->belongsTo(GoogleOauthToken::class, 'google_oauth_token_id');
+    }
+
+    public function ownedGoogleToken(): ?GoogleOauthToken
+    {
+        $token = $this->googleOauthToken;
+        if ($token && (int) $token->user_id !== (int) $this->user_id) {
+            throw new LogicException('The Search Console connection does not belong to the managed site owner.');
+        }
+
+        return $token;
+    }
+
+    public function scopeWithDailyGoogleAccess(Builder $query): Builder
+    {
+        return $query->whereHas('googleOauthToken', fn (Builder $token) => $token
+            ->whereColumn('google_oauth_tokens.user_id', 'gsc_sites.user_id')->readyForDailyImport());
     }
 
     public function user()

@@ -8,6 +8,18 @@ class BackgroundTaskManager
 {
     protected static string $registryKey = 'seo:active-tasks';
 
+    public static function getLock(string $lockKey): ?array
+    {
+        $lock = Cache::get($lockKey);
+        if ($lock && (int) ($lock['start_time'] ?? 0) <= now()->subDay()->timestamp) {
+            Cache::forget($lockKey);
+
+            return null;
+        }
+
+        return $lock;
+    }
+
     public static function register(
         string $lockKey,
         string $name,
@@ -28,10 +40,11 @@ class BackgroundTaskManager
             return $tasks;
         });
 
-        Cache::forever($lockKey, [
+        // A killed process cannot run unregister(). The marker must expire.
+        Cache::put($lockKey, [
             'pid' => getmypid(),
             'start_time' => time(),
-        ]);
+        ], now()->addDay());
     }
 
     public static function unregister(string $lockKey): void
@@ -80,7 +93,7 @@ class BackgroundTaskManager
                 // The cache lock is the cross-process source of truth. PID
                 // visibility can differ between PHP-FPM and CLI namespaces,
                 // which previously made real tasks disappear from the page.
-                if (Cache::has($lockKey)) {
+                if (self::getLock($lockKey)) {
                     $active[$lockKey] = $data;
                 } else {
                     unset($tasks[$lockKey]);

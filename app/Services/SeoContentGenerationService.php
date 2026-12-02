@@ -216,24 +216,38 @@ PROMPT;
             throw new \Exception('Prompt config missing for review_content');
         }
 
+        $reviewConfig = config('seo_agent_prompts.prompts.review_content');
+        $promptData['system_prompt'] = trim(($promptData['system_prompt'] ?? '')."\n\n".$reviewConfig['publication_policy']);
+        $promptData['user_prompt'] = 'Requested article language: '.($draft->language ?: 'unspecified')."\n\n".$promptData['user_prompt'];
+        // Saved prompts may still request the old is_approved response.
+        $promptData['output_format'] = $reviewConfig['output_format'];
+
         $response = $this->llmService->call(
             $promptData,
             $draft->user_id,
             $draft->site_id ?? $draft->group?->site_id,
         );
-        $data = json_decode($response, true);
+        $data = json_decode($response ?? '');
 
-        if (! $data) {
-            throw new \Exception('Failed to decode JSON from LLM: '.$response);
+        if (! is_array($data->blocking_issues ?? null)) {
+            throw new \RuntimeException('AI review returned no valid publication decision.');
         }
 
-        $reviewStatus = ($data['is_approved'] ?? false) ? 'approved' : 'needs_review';
+        $blockingIssues = $data->blocking_issues;
+        foreach ($blockingIssues as $issue) {
+            if (! is_string($issue) || trim($issue) === '') {
+                throw new \RuntimeException('AI review returned an invalid publication blocker.');
+            }
+        }
+
+        $reviewStatus = $blockingIssues === [] ? 'approved' : 'needs_review';
 
         $draft->update([
-            'quality_checks' => json_encode([
-                'score' => $data['score'] ?? 0,
-                'improvements' => $data['improvements'] ?? [],
-            ]),
+            'quality_checks' => [
+                'score' => $data->score ?? 0,
+                'improvements' => $data->improvements ?? [],
+                'blocking_issues' => $blockingIssues,
+            ],
             // A later manual review must never regress an article that has
             // already been delivered through a publishing channel.
             'status' => $draft->status === 'published' ? 'published' : $reviewStatus,

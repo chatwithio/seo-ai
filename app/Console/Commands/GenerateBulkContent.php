@@ -211,7 +211,7 @@ class GenerateBulkContent extends Command
             ]);
 
             BackgroundTaskManager::update($lockKey, [
-                'status_text' => 'Article ready',
+                'status_text' => $reviewStatus === 'needs_review' ? 'Article needs review' : 'Article ready',
                 'progress_current' => 4,
                 'progress_percent' => 100,
             ]);

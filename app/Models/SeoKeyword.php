@@ -48,6 +48,35 @@ class SeoKeyword extends Model
         return $this->belongsTo(GscSite::class, 'site_id');
     }
 
+    public function scopeForScheduledGeneration(Builder $query, GscSite $site): Builder
+    {
+        $query->where('site_id', $site->id)->where('user_id', $site->user_id)
+            ->whereIn('content_generation_status', [self::CONTENT_READY, self::CONTENT_FAILED])
+            ->where('total_impressions', '>', 0);
+
+        if ($site->auto_content_strategy === 'opportunities') {
+            $averages = static::where('site_id', $site->id)->where('user_id', $site->user_id)
+                ->where('total_impressions', '>', 0)->selectRaw('AVG(total_impressions) as impressions, AVG(total_clicks) as clicks')->first();
+            $query->where('total_impressions', '>=', (float) ($averages?->impressions ?? 0))
+                ->where('total_clicks', '<=', (float) ($averages?->clicks ?? 0));
+        }
+
+        return $query;
+    }
+
+    public function scopeForAgentGrouping(Builder $query, GscSite $site, bool $applyStrategy = true): Builder
+    {
+        $query->where('site_id', $site->id)->where('user_id', $site->user_id)
+            ->whereNotIn('id', fn ($groups) => $groups->select('keyword_id')->from('seo_keyword_group_keywords'));
+
+        if ($applyStrategy && $site->agent_strategy === 'low_ctr') {
+            $query->where('total_impressions', '>=', $site->min_impressions ?: 100)
+                ->where('total_clicks', '<=', $site->max_clicks ?: 10);
+        }
+
+        return $query;
+    }
+
     /**
      * @return array{impressions: float, clicks: float}
      */

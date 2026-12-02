@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Console\Commands\ImportSearchConsoleKeywords;
 use App\Models\GscSite;
 use App\Models\SeoAuditLog;
 use Illuminate\Bus\Queueable;
@@ -10,6 +11,7 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Artisan;
+use RuntimeException;
 use Throwable;
 
 class ImportGscKeywordsJob implements ShouldQueue
@@ -22,6 +24,8 @@ class ImportGscKeywordsJob implements ShouldQueue
 
     public $tries = 3;
 
+    public $backoff = [60, 300];
+
     // Allow the complete Search Console import job to run for up to 30 minutes.
     public $timeout = 1800;
 
@@ -33,12 +37,28 @@ class ImportGscKeywordsJob implements ShouldQueue
 
     public function handle(): void
     {
+        $eligible = GscSite::query()->whereKey($this->siteId)
+            ->where('is_active', true)
+            ->withDailyGoogleAccess()
+            ->exists();
+        if (! $eligible) {
+            return;
+        }
+
         $params = ['site_id' => $this->siteId];
         if ($this->date) {
             $params['--date'] = $this->date;
         }
 
-        Artisan::call('seo:import-gsc', $params);
+        $exitCode = Artisan::call('seo:import-gsc', $params);
+
+        if ($exitCode === ImportSearchConsoleKeywords::ACCESS_REQUIRED) {
+            return; // The command recorded the account action needed to restore access.
+        }
+
+        if ($exitCode !== 0) {
+            throw new RuntimeException("Search Console import failed for site {$this->siteId}; see its Activity Log.");
+        }
     }
 
     public function failed(Throwable $exception): void
@@ -47,7 +67,7 @@ class ImportGscKeywordsJob implements ShouldQueue
 
         SeoAuditLog::create([
             'user_id' => $site?->user_id,
-            'site_id' => $this->siteId,
+            'site_id' => $site?->id,
             'entity_type' => 'job_failed',
             'action' => 'import_job_failed',
             'message' => $exception->getMessage(),
